@@ -998,7 +998,7 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
         );
     }
 
-    function executeSearch(searchObj, hiddenIndexes) {
+    function executeSearch(searchObj, hiddenIndexes, stockSearch) {
         const hidden = hiddenIndexes || {};
         const nsColumns = searchObj.columns || [];
         const roles = columnRoles(nsColumns);
@@ -1028,22 +1028,48 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
             return column.key;
         });
 
-        const paged = searchObj.runPaged({ pageSize: PAGE_SIZE });
-        const total = paged.count || 0;
-        const ranges = paged.pageRanges || [];
+        const searches = stockSearch ? [searchObj, stockSearch] : [searchObj];
+        const seen = new Set();
+        let total = 0;
 
-        for (
-            let pageIndex = 0;
-            pageIndex < ranges.length && rows.length < MAX_ROWS;
-            pageIndex++
-        ) {
-            const data = paged.fetch({ index: ranges[pageIndex].index }).data;
-            const limit = Math.min(data.length, MAX_ROWS - rows.length);
+        searches.forEach(function (source) {
+            const sourceColumns = source.columns;
+            const groupColumns = sourceColumns.filter(function (column) {
+                return String(column.summary || '').toUpperCase() === 'GROUP';
+            });
+            const paged = source.runPaged({ pageSize: PAGE_SIZE });
+            const ranges = paged.pageRanges || [];
 
-            for (let rowIndex = 0; rowIndex < limit; rowIndex++) {
-                rows.push(buildRow(data[rowIndex], nsColumns, visible, keys, searchType, roles, fullText));
+            if (!stockSearch) {
+                total = paged.count || 0;
             }
-        }
+
+            for (let pageIndex = 0; pageIndex < ranges.length; pageIndex++) {
+                if (!stockSearch && rows.length >= MAX_ROWS) {
+                    break;
+                }
+                const data = paged.fetch({ index: ranges[pageIndex].index }).data;
+
+                data.forEach(function (result) {
+                    if (stockSearch) {
+                        const identity = JSON.stringify(groupColumns.length
+                            ? groupColumns.map(function (column) {
+                                return safeGetValue(result, column);
+                            })
+                            : [result.recordType, result.id]);
+                        if (seen.has(identity)) {
+                            return;
+                        }
+                        seen.add(identity);
+                        total++;
+                    }
+                    if (rows.length < MAX_ROWS) {
+                        rows.push(buildRow(result, sourceColumns, visible, keys,
+                            searchType, roles, fullText));
+                    }
+                });
+            }
+        });
 
         return {
             total: total,
@@ -1557,6 +1583,46 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
         }
     }
 
+    // Dated demand takes precedence. Supplemental rows carry stock need only.
+    function executeReportSearch(searchObj, hidden, reportKey, dateFrom, dateTo) {
+        if (reportKey !== 'recommendedPurchases' ||
+            (!formatSearchDate(dateFrom) && !formatSearchDate(dateTo)) ||
+            searchKind(searchObj.searchType) !== 'item') {
+            return executeSearch(searchObj, hidden);
+        }
+
+        const stockSearch = loadSearch(reportKey);
+        const stockFilter = [
+            'formulanumeric: CASE WHEN NVL({locationquantityavailable},0) < ' +
+            'NVL({locationreorderpoint},0) OR NVL({locationquantityonhand},0) < ' +
+            'NVL({locationreorderpoint},0) THEN 1 ELSE 0 END', 'equalto', '1'
+        ];
+        const expression = stockSearch.filterExpression || [];
+        stockSearch.filterExpression = expression.length
+            ? [expression, 'AND', stockFilter] : [stockFilter];
+        stockSearch.columns = searchObj.columns.map(function (column) {
+            const formula = column.formula || '';
+            if (!/\{transaction\./i.test(formula)) {
+                return column;
+            }
+            const options = {
+                name: column.name,
+                label: column.label,
+                summary: column.summary,
+                formula: /\{locationquantityonorder\}/i.test(formula) &&
+                    /\{locationreorderpoint\}/i.test(formula)
+                    ? 'GREATEST(0, NVL({locationreorderpoint},0) - ' +
+                      'NVL({locationquantityavailable},0) - NVL({locationquantityonorder},0))'
+                    : '0'
+            };
+            if (column.sort) {
+                options.sort = column.sort;
+            }
+            return search.createColumn(options);
+        });
+        return executeSearch(searchObj, hidden, stockSearch);
+    }
+
     function getReportData(reportKey, itemId, reqFrom, reqTo) {
         const report = getReportDef(reportKey);
 
@@ -1586,7 +1652,7 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
             let result;
 
             try {
-                result = executeSearch(searchObj, extras.hidden);
+                result = executeReportSearch(searchObj, extras.hidden, report.key, reqFrom, reqTo);
 
             } catch (e) {
                 // an appended column is not valid for this saved search
@@ -1613,7 +1679,7 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
                         }
 
                         searchObj.columns = baseColumns.concat(extras.hiddenColumns);
-                        result = executeSearch(searchObj, hidden);
+                        result = executeReportSearch(searchObj, hidden, report.key, reqFrom, reqTo);
 
                     } catch (retryError) {
                         result = null;
@@ -1622,7 +1688,7 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
 
                 if (!result) {
                     searchObj.columns = baseColumns;
-                    result = executeSearch(searchObj);
+                    result = executeReportSearch(searchObj, undefined, report.key, reqFrom, reqTo);
                 }
             }
 
@@ -1640,6 +1706,17 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
     }
 
      function getReportCount(reportKey, reqFrom, reqTo) {
+        if (reportKey === 'recommendedPurchases' &&
+            (formatSearchDate(reqFrom) || formatSearchDate(reqTo))) {
+            const result = getReportData(reportKey, '', reqFrom, reqTo);
+            return {
+                reportKey: reportKey,
+                label: result.label,
+                total: result.total,
+                error: result.error
+            };
+        }
+
         const report = getReportDef(reportKey);
 
         if (!report) {
