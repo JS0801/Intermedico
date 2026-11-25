@@ -113,7 +113,9 @@ define(['N/search', 'N/url', 'N/runtime', 'N/log', 'N/format'], function (search
                 { label: 'Order Type', keywords: KEYWORDS.orderType },
                 { label: 'Category', keywords: KEYWORDS.category },
                 { label: 'Vendor', keywords: KEYWORDS.vendor }
-            ]
+            ],
+            // Item ID From/To, for example GR2603 to GR2610
+            rangeFilter: { label: 'Item ID', keywords: KEYWORDS.item }
         },
 
         openSO: {
@@ -627,6 +629,59 @@ function formatSearchDate(isoValue) {
 }
 
 /*
+ * Used only when the saved search's own open-line group can't be found.
+ */
+const DEFAULT_DEMAND_LINE = [
+    ['transaction.type', 'anyof', 'SalesOrd', 'TrnfrOrd'],
+    'AND', ['transaction.mainline', 'is', 'F'],
+    'AND', ['transaction.taxline', 'is', 'F'],
+    'AND', ['transaction.shipping', 'is', 'F'],
+    'AND', ['transaction.cogs', 'is', 'F'],
+    'AND', ['transaction.closed', 'is', 'F']
+];
+
+const LOGIC_WORDS = { and: true, or: true, not: true };
+
+function isCondition(node) {
+    return Array.isArray(node) &&
+        typeof node[0] === 'string' &&
+        !LOGIC_WORDS[node[0].toLowerCase()];
+}
+
+/*
+ * Finds the AND-only group in the saved search criteria that holds
+ * "transaction.type" (the open sales order / transfer order line
+ * conditions), so the date filter uses exactly the same line rules.
+ */
+function findDemandLineGroup(node) {
+    if (!Array.isArray(node) || isCondition(node)) {
+        return null;
+    }
+
+    const hasOr = node.some(function (part) {
+        return typeof part === 'string' && part.toLowerCase() === 'or';
+    });
+
+    const hasType = node.some(function (part) {
+        return isCondition(part) && part[0].toLowerCase() === 'transaction.type';
+    });
+
+    if (hasType && !hasOr) {
+        return node;
+    }
+
+    for (let index = 0; index < node.length; index++) {
+        const found = findDemandLineGroup(node[index]);
+
+        if (found) {
+            return found;
+        }
+    }
+
+    return null;
+}
+
+/*
  * Appends the report's serverDateFilter to the saved search while
  * keeping its own criteria intact. An item search reaches the field
  * through the transaction join ("transaction.requesteddate"); a
@@ -662,6 +717,23 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
 
     const expression = searchObj.filterExpression || [];
 
+    /*
+     * Item search: the saved search's criteria are
+     *   (open SO/TO line at the location) OR (on hand < reorder point).
+     * The second half has no transaction conditions, so for an item
+     * below its reorder point EVERY joined transaction row passes:
+     * SO main lines, closed lines and other locations' lines. With the
+     * date filter those rows were summed into Blankets / Reg. Back Order
+     * / Sequesters. The date is therefore tied to the saved search's
+     * own open-line conditions, so only real open demand lines due in
+     * the range are summed.
+     */
+    if (def.join && searchKind(searchObj.searchType) === 'item') {
+        const lineConditions = findDemandLineGroup(expression) || DEFAULT_DEMAND_LINE;
+
+        dateFilter = [JSON.parse(JSON.stringify(lineConditions)), 'AND', dateFilter];
+    }
+
     searchObj.filterExpression = expression.length
         ? [expression, 'AND', dateFilter]
         : [dateFilter];
@@ -696,11 +768,16 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
         return cut === -1 ? text.trim() : text.slice(cut + 1).trim();
     }
 
-    function getDisplayValue(result, column) {
+    /*
+     * keepFull: show the text exactly as the saved search does.
+     * Used for customer columns, so "1001 Parent : Child" is not
+     * cut down to "Child".
+     */
+    function getDisplayValue(result, column, keepFull) {
         const text = safeGetText(result, column);
 
         if (text !== '') {
-            return stripHierarchy(text);
+            return keepFull ? String(text).trim() : stripHierarchy(text);
         }
 
         return safeGetValue(result, column);
@@ -834,7 +911,7 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
         return roles;
     }
 
-    function buildRow(result, columns, visible, keys, searchType, roles) {
+    function buildRow(result, columns, visible, keys, searchType, roles, fullText) {
         const row = {
             internalId: result.id || '',
             recordType: result.recordType || searchType || ''
@@ -843,7 +920,11 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
         const visibleCount = visible.length;
 
         for (let index = 0; index < visibleCount; index++) {
-            row[keys[index]] = getDisplayValue(result, columns[visible[index]]);
+            row[keys[index]] = getDisplayValue(
+                result,
+                columns[visible[index]],
+                Boolean(fullText && fullText[visible[index]])
+            );
         }
 
         if (roles.entity !== -1) {
@@ -900,6 +981,23 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
         return row;
     }
 
+    /*
+     * A column showing a customer: the Name/Customer field on a
+     * transaction search, or any field through the customer join.
+     */
+    function isCustomerColumn(column) {
+        const join = String(column.join || '').toLowerCase();
+
+        if (join === 'customer' || join === 'customermain') {
+            return true;
+        }
+
+        return matchesKeywords(
+            { name: column.name || '', label: column.label || '' },
+            KEYWORDS.customer
+        );
+    }
+
     function executeSearch(searchObj, hiddenIndexes) {
         const hidden = hiddenIndexes || {};
         const nsColumns = searchObj.columns || [];
@@ -909,9 +1007,16 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
         const visible = [];
         const rows = [];
 
+        // customer columns keep the full name and number, as in the saved search
+        const fullText = {};
+
         nsColumns.forEach(function (column, index) {
             if (!hidden[index]) {
                 visible.push(index);
+            }
+
+            if (isCustomerColumn(column)) {
+                fullText[index] = true;
             }
         });
 
@@ -936,7 +1041,7 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
             const limit = Math.min(data.length, MAX_ROWS - rows.length);
 
             for (let rowIndex = 0; rowIndex < limit; rowIndex++) {
-                rows.push(buildRow(data[rowIndex], nsColumns, visible, keys, searchType, roles));
+                rows.push(buildRow(data[rowIndex], nsColumns, visible, keys, searchType, roles, fullText));
             }
         }
 
@@ -1642,6 +1747,29 @@ const serverDateHtml = serverDate
     )
     : '';
 
+            /*
+             * Range filter (for example Item ID From/To). Typed inputs
+             * with suggestions from the report's own values.
+             */
+            const range = REPORT_UI[report.key].rangeFilter;
+            const rangeListId = 'range_list_' + report.key;
+
+            const rangeHtml = range
+                ? (
+                    '<div class="filter-field range-field">' +
+                        '<label>' + range.label + ' From</label>' +
+                        '<input class="input-range-from" type="text" list="' + rangeListId + '" ' +
+                        'placeholder="e.g. GR2603" autocomplete="off">' +
+                    '</div>' +
+                    '<div class="filter-field range-field">' +
+                        '<label>' + range.label + ' To</label>' +
+                        '<input class="input-range-to" type="text" list="' + rangeListId + '" ' +
+                        'placeholder="e.g. GR2610" autocomplete="off">' +
+                    '</div>' +
+                    '<datalist id="' + rangeListId + '"></datalist>'
+                )
+                : '';
+
             return (
                 '<section id="panel_' + report.key + '" class="tab-panel' +
                 (index === 0 ? ' active' : '') + '">' +
@@ -1655,6 +1783,8 @@ const serverDateHtml = serverDate
                         '</div>' +
 
                         filterSelects(report.key) +
+
+                        rangeHtml +
 
                         serverDateHtml +
 
@@ -1944,6 +2074,10 @@ body {
     flex: 0 1 150px;
 }
 
+.range-field {
+    flex: 0 1 150px;
+}
+
 .req-apply {
     flex: 0 0 auto;
 }
@@ -1993,8 +2127,13 @@ body {
     white-space: nowrap;
 }
 
+/*
+ * The table scrolls inside its own box, so the header row
+ * and the first column stay frozen while scrolling.
+ */
 .table-wrap {
     overflow: auto;
+    max-height: 70vh;
     border: 1px solid var(--line);
     border-radius: 9px;
 }
@@ -2015,6 +2154,29 @@ th {
     padding: 11px;
     border-bottom: 1px solid var(--line);
     white-space: nowrap;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    /* collapsed borders scroll away with sticky cells, so the line is drawn as a shadow */
+    box-shadow: inset 0 -1px 0 var(--line);
+}
+
+td {
+    background: var(--panel);
+}
+
+/* frozen first column (usually Item) for side-to-side scrolling */
+.table-wrap:not(.modal-table) th:first-child,
+.table-wrap:not(.modal-table) td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    box-shadow: inset -1px 0 0 var(--line);
+}
+
+.table-wrap:not(.modal-table) th:first-child {
+    z-index: 3;
+    box-shadow: inset -1px -1px 0 var(--line);
 }
 
 td {
@@ -2029,7 +2191,7 @@ tbody tr:nth-child(even) td {
 }
 
 .num {
-    text-align: right;
+    text-align: center;
     font-family: monospace;
 }
 
@@ -2194,6 +2356,10 @@ body.modal-open {
 
 .modal-side.pending .side-sum strong {
     color: var(--warn);
+}
+
+.modal-table {
+    max-height: 55vh;
 }
 
 .modal-table table {
@@ -2561,6 +2727,33 @@ body.modal-open {
         'rate'
     ];
 
+    /*
+     * True when the column has values and every non-empty one is a
+     * number (commas allowed), so quantity columns with any label
+     * are centered.
+     */
+    function numericValues(rows, columnKey) {
+        var found = false;
+
+        for (var index = 0; index < (rows || []).length; index++) {
+            var value = rows[index][columnKey];
+
+            if (value === null || value === undefined || value === '') {
+                continue;
+            }
+
+            var text = String(value).replace(/,/g, '').trim();
+
+            if (text === '' || isNaN(Number(text))) {
+                return false;
+            }
+
+            found = true;
+        }
+
+        return found;
+    }
+
     function numericLabel(label) {
         var text = normalize(label);
 
@@ -2859,9 +3052,25 @@ function serverParams(key) {
         layoutVersion++;
 
         var slotKeys = filterDefs(key).map(function (filter) {
-            return columnKey(columns, filter.keywords);
+    if (normalize(filter.label) === 'warehouse') {
+        var validNames = ['location', 'inventorylocation'];
+        var validLabels = [
+            'location',
+            'warehouse',
+            'warehouse location',
+            'inventory location'
+        ];
+
+        var match = columns.find(function (column) {
+            return validNames.indexOf(normalize(column.name)) !== -1 ||
+                validLabels.indexOf(normalize(column.label)) !== -1;
         });
 
+        return match ? match.key : null;
+    }
+
+    return columnKey(columns, filter.keywords);
+});
         var itemKey = '';
         var warehouseKey = '';
 
@@ -2887,8 +3096,11 @@ function serverParams(key) {
     }
 });
 
+var rangeDef = REPORT_UI[key] && REPORT_UI[key].rangeFilter;
+
 var reportLayout = {
     version: layoutVersion,
+    rangeKey: rangeDef ? columnKey(columns, rangeDef.keywords) : null,
     dateKey: columnKey(columns, dateFilter ? dateFilter.keywords : ['date']),
     itemKey: itemKey,
     warehouseKey: warehouseKey,
@@ -2897,11 +3109,16 @@ var reportLayout = {
     columns: columns.filter(function (column) {
         return !hiddenKeys[column.key];
     }).map(function (column) {
+        var linkType = linkTypes[column.key] || '';
+
         return {
             key: column.key,
             label: column.label,
-            numeric: numericLabel(column.label),
-            linkType: linkTypes[column.key] || ''
+            // the label says quantity, or every value in the column is a number
+            numeric: numericLabel(column.label) ||
+                (linkType !== 'item' && linkType !== 'transaction' && linkType !== 'customer' &&
+                    numericValues((cache[key] || {}).rows, column.key)),
+            linkType: linkType
         };
     })
 };
@@ -2920,7 +3137,9 @@ var reportLayout = {
             q: '',
             slots: [],
             dateFrom: '',
-            dateTo: ''
+            dateTo: '',
+            rangeFrom: '',
+            rangeTo: ''
         };
 
         filterDefs(key).forEach(function () {
@@ -3315,10 +3534,56 @@ var reportLayout = {
         return false;
     }
 
+    /*
+     * Natural order, ignoring case: GR999 comes before GR1000,
+     * and GR2603 before GR2610.
+     */
+    function compareIds(a, b) {
+        return String(a).localeCompare(String(b), undefined, {
+            numeric: true,
+            sensitivity: 'base'
+        });
+    }
+
+    /*
+     * From and To are both included. An ID that starts with the To
+     * value also passes, so To "GR2610" keeps "GR2610-A".
+     */
+    function inIdRange(value, from, to) {
+        var text = String(value || '').trim();
+
+        if (!text) {
+            return false;
+        }
+
+        if (from && compareIds(text, from) < 0) {
+            return false;
+        }
+
+        if (to && compareIds(text, to) > 0 &&
+            text.toLowerCase().indexOf(to.toLowerCase()) !== 0) {
+            return false;
+        }
+
+        return true;
+    }
+
     function filterRows(section, key) {
         var filterState = state(key);
         var reportLayout = layout(key);
         var rows = section.rows || [];
+
+        var rangeFrom = reportLayout.rangeKey ? (filterState.rangeFrom || '') : '';
+        var rangeTo = reportLayout.rangeKey ? (filterState.rangeTo || '') : '';
+
+        // From after To (for example GR2610 to GR2603): use them the other way round
+        if (rangeFrom && rangeTo && compareIds(rangeFrom, rangeTo) > 0) {
+            var swap = rangeFrom;
+            rangeFrom = rangeTo;
+            rangeTo = swap;
+        }
+
+        var useRange = Boolean(rangeFrom || rangeTo);
 
         /*
          * Only the slots actually in use are tested per row.
@@ -3353,7 +3618,7 @@ var reportLayout = {
             ? filterState.q.toLowerCase()
             : '';
 
-        if (!activeSlots.length && !useDates && !query) {
+        if (!activeSlots.length && !useDates && !query && !useRange) {
             return rows;
         }
 
@@ -3365,6 +3630,10 @@ var reportLayout = {
 
                     return false;
                 }
+            }
+
+            if (useRange && !inIdRange(row[reportLayout.rangeKey], rangeFrom, rangeTo)) {
+                return false;
             }
 
             if (useDates || query) {
@@ -3486,6 +3755,40 @@ var reportLayout = {
         bar.querySelectorAll('.date-field').forEach(function (element) {
             element.style.display = hasDate ? '' : 'none';
         });
+
+        /*
+         * Range filter: hidden when the search has no matching column,
+         * otherwise its suggestions are the report's own values.
+         */
+        var rangeKey = reportLayout.rangeKey;
+
+        bar.querySelectorAll('.range-field').forEach(function (element) {
+            element.style.display = rangeKey ? '' : 'none';
+        });
+
+        var rangeList = byId('range_list_' + key);
+
+        if (rangeList) {
+            var rangeSeen = Object.create(null);
+            var rangeValues = [];
+
+            if (rangeKey) {
+                (rows || []).forEach(function (row) {
+                    var value = String(row[rangeKey] || '').trim();
+
+                    if (value && !rangeSeen[value.toLowerCase()]) {
+                        rangeSeen[value.toLowerCase()] = true;
+                        rangeValues.push(value);
+                    }
+                });
+            }
+
+            rangeValues.sort(compareIds);
+
+            rangeList.innerHTML = rangeValues.map(function (value) {
+                return '<option value="' + esc(value) + '"></option>';
+            }).join('');
+        }
     }
 
     function renderHead(key, columns) {
@@ -3596,7 +3899,7 @@ var reportLayout = {
             return;
         }
 
-        ['.input-search', '.input-from', '.input-to'].forEach(function (selector) {
+        ['.input-search', '.input-from', '.input-to', '.input-range-from', '.input-range-to'].forEach(function (selector) {
             var input = bar.querySelector(selector);
 
             if (input) {
@@ -3799,6 +4102,16 @@ var reportLayout = {
                 parts.push(filterDefinition.label + ': ' + text);
             }
         });
+        var rangeDef = REPORT_UI[key] && REPORT_UI[key].rangeFilter;
+
+        if (rangeDef && reportLayout.rangeKey && (filterState.rangeFrom || filterState.rangeTo)) {
+            parts.push(
+                rangeDef.label + ': ' +
+                (filterState.rangeFrom || 'first') + ' to ' +
+                (filterState.rangeTo || 'last')
+            );
+        }
+
         var dateFilter = REPORT_UI[key] && REPORT_UI[key].dateFilter;
         var dateLabel = dateFilter && dateFilter.label ? dateFilter.label + ' ' : '';
 
@@ -3893,7 +4206,7 @@ var reportLayout = {
             'td { font-size: 10px; padding: 4px 6px; ' +
             'border-bottom: 1px solid #e4e7e2; vertical-align: top; }'
         );
-        html.push('th.num, td.num { text-align: right; }');
+        html.push('th.num, td.num { text-align: center; }');
         html.push('thead { display: table-header-group; }');
         html.push('tr { page-break-inside: avoid; }');
         html.push('</style></head><body>');
@@ -4164,6 +4477,36 @@ var reportLayout = {
                     state(report.key).slots[slot] = event.target.value;
                     render(report.key);
                 });
+            });
+
+            /*
+             * Item ID range: filters as the user types (after a short
+             * pause) and right away when a suggestion is picked.
+             */
+            var rangeTimer;
+
+            [
+                { selector: '.input-range-from', field: 'rangeFrom' },
+                { selector: '.input-range-to', field: 'rangeTo' }
+            ].forEach(function (rangeInput) {
+                var input = bar.querySelector(rangeInput.selector);
+
+                if (!input) {
+                    return;
+                }
+
+                function apply() {
+                    clearTimeout(rangeTimer);
+                    state(report.key)[rangeInput.field] = input.value.trim();
+                    render(report.key);
+                }
+
+                input.addEventListener('input', function () {
+                    clearTimeout(rangeTimer);
+                    rangeTimer = setTimeout(apply, 400);
+                });
+
+                input.addEventListener('change', apply);
             });
 
             bar.querySelector('.input-from').addEventListener('change', function (event) {
