@@ -184,7 +184,7 @@
 						</tr>
 					</thead>
 				</#if>
-                    <!-- <#if item.custcol_release_date_for_picking?has_content && item.custcol_release_date_for_picking?date <= .now?date> -->
+                   <#if item.custcol_release_date_for_picking?has_content && item.custcol_release_date_for_picking?date <= .now?date>
 					<tr>
 						<td colspan="8"><span class="itemname">${item.item}</span><br />${item.description}<#if item.custcol_im_internal_notes?has_content><br />${item.custcol_im_internal_notes}</#if></td>
                         <td colspan="2">${item.requesteddate}</td>
@@ -194,7 +194,7 @@
 						<td colspan="3">${item.quantitycommitted}</td>
                       	<td colspan="2">${item.quantitybackordered}</td>
 					</tr>
-                    <!-- </#if> -->
+                    </#if>
 			</#list>
 		<!-- end items -->
 		</table>
