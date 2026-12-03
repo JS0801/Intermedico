@@ -2702,6 +2702,7 @@ body.modal-open {
     var states = {};
     var exportData = {};
     var serverDates = Object.create(null);
+    var reportReady = Object.create(null);
 
     /*
      * Resolved column keys per report, rebuilt only when
@@ -3800,6 +3801,11 @@ var reportLayout = {
                 }
             });
 
+            var selectedValue = filterState.slots[slot];
+            if (key === 'recommendedPurchases' && selectedValue && !seen[selectedValue]) {
+                values.push(selectedValue);
+            }
+
             values.sort(function (a, b) {
                 return String(a).localeCompare(String(b), undefined, {
                     numeric: true,
@@ -4014,6 +4020,7 @@ var reportLayout = {
 
         requestSeq[key] = seq;
 
+        reportReady[key] = false;
         sectionError(key, '');
 
         byId('head_' + key).innerHTML = '<th>Loading</th>';
@@ -4044,7 +4051,10 @@ var reportLayout = {
 
                 cache[key] = data;
 
-                resetFilters(key);
+                if (key !== 'recommendedPurchases') {
+                    resetFilters(key);
+                }
+                reportReady[key] = !data.error;
 
                 populateFilters(key, data.columns || [], data.rows || []);
 
@@ -4239,7 +4249,37 @@ var reportLayout = {
         return frame;
     }
 
+    // Never export cached rows against an unapplied or still-loading date range.
+    function readyToExport(key) {
+        var bar = filterBar(key);
+        var dates = serverDates[key] || {};
+        if (serverDef(key) && bar) {
+            var from = bar.querySelector('.input-req-from').value;
+            var to = bar.querySelector('.input-req-to').value;
+            if (from !== (dates.from || '') || to !== (dates.to || '')) {
+                sectionError(key, 'Click Apply to update the report for the selected dates before printing or exporting.');
+                return false;
+            }
+        }
+        if (!reportReady[key]) {
+            sectionError(key, 'Wait for the report to finish loading successfully before printing or exporting.');
+            return false;
+        }
+        return true;
+    }
+
+    function printedToDate(key) {
+        var to = (serverDates[key] || {}).to;
+        if (!to) {
+            return 'All dates';
+        }
+        var parts = to.split('-');
+        return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]))
+            .toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+
     function printReport(key) {
+        if (!readyToExport(key)) { return; }
         var report = definition(key);
         var reportLayout = layout(key);
         var columns = reportLayout.columns;
@@ -4289,6 +4329,10 @@ var reportLayout = {
         html.push('</style></head><body>');
 
         html.push('<h1>' + esc(report.label) + '</h1>');
+        if (key === 'recommendedPurchases') {
+            html.push('<div class="meta"><strong>Printed to date: ' +
+                esc(printedToDate(key)) + '</strong></div>');
+        }
 
         html.push(
             '<div class="meta">' +
@@ -4349,6 +4393,7 @@ var reportLayout = {
     }
 
     function exportCsv(key) {
+        if (!readyToExport(key)) { return; }
         var report = definition(key);
 
         var data = exportData[key] || { columns: [], rows: [] };
@@ -4462,7 +4507,9 @@ var reportLayout = {
             var key = bar.getAttribute('data-report');
 
                         if (target.closest('.clear-button')) {
-                var hadServerDates = Object.keys(serverParams(key)).length > 0;
+                var hadServerDates = Object.keys(serverParams(key)).length > 0 ||
+                    (serverDef(key) && (bar.querySelector('.input-req-from').value ||
+                        bar.querySelector('.input-req-to').value));
 
                 resetFilters(key);
 
