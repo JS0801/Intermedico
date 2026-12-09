@@ -184,7 +184,10 @@
 						</tr>
 					</thead>
 				</#if>
-                   <#if item.custcol_release_date_for_picking?has_content && item.custcol_release_date_for_picking?date <= .now?date>
+                   <#assign committedText = (item.quantitycommitted!"0")?string?replace(",", "")?trim>
+<#assign numberFlag = (item.isnumbered!"")?string>
+<#assign isNonLot = (numberFlag == "F" || numberFlag == "false")>
+<#if (isNonLot && committedText?has_content && (committedText?number > 0)) || (!isNonLot && item.custcol_release_date_for_picking?has_content && item.custcol_release_date_for_picking?date <= .now?date)>
 					<tr>
 						<td colspan="8"><span class="itemname">${item.item}</span><br />${item.description}<#if item.custcol_im_internal_notes?has_content><br />${item.custcol_im_internal_notes}</#if></td>
                         <td colspan="2">${item.requesteddate}</td>
