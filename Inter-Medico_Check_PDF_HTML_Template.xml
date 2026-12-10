@@ -1,0 +1,310 @@
+<?xml version="1.0"?>
+<!DOCTYPE pdf PUBLIC "-//big.faceless.org//report" "report-1.1.dtd">
+<pdf>
+<head>
+	<link name="NotoSans" type="font" subtype="truetype" src="${nsfont.NotoSans_Regular}" src-bold="${nsfont.NotoSans_Bold}" src-italic="${nsfont.NotoSans_Italic}" src-bolditalic="${nsfont.NotoSans_BoldItalic}" bytes="2" />
+	<#if .locale == "zh_CN">
+		<link name="NotoSansCJKsc" type="font" subtype="opentype" src="${nsfont.NotoSansCJKsc_Regular}" src-bold="${nsfont.NotoSansCJKsc_Bold}" bytes="2" />
+	<#elseif .locale == "zh_TW">
+		<link name="NotoSansCJKtc" type="font" subtype="opentype" src="${nsfont.NotoSansCJKtc_Regular}" src-bold="${nsfont.NotoSansCJKtc_Bold}" bytes="2" />
+	<#elseif .locale == "ja_JP">
+		<link name="NotoSansCJKjp" type="font" subtype="opentype" src="${nsfont.NotoSansCJKjp_Regular}" src-bold="${nsfont.NotoSansCJKjp_Bold}" bytes="2" />
+	<#elseif .locale == "ko_KR">
+		<link name="NotoSansCJKkr" type="font" subtype="opentype" src="${nsfont.NotoSansCJKkr_Regular}" src-bold="${nsfont.NotoSansCJKkr_Bold}" bytes="2" />
+	<#elseif .locale == "th_TH">
+		<link name="NotoSansThai" type="font" subtype="opentype" src="${nsfont.NotoSansThai_Regular}" src-bold="${nsfont.NotoSansThai_Bold}" bytes="2" />
+	</#if>
+    <style>
+		* {
+		<#if .locale == "zh_CN">
+			font-family: NotoSans, NotoSansCJKsc, sans-serif;
+		<#elseif .locale == "zh_TW">
+			font-family: NotoSans, NotoSansCJKtc, sans-serif;
+		<#elseif .locale == "ja_JP">
+			font-family: NotoSans, NotoSansCJKjp, sans-serif;
+		<#elseif .locale == "ko_KR">
+			font-family: NotoSans, NotoSansCJKkr, sans-serif;
+		<#elseif .locale == "th_TH">
+			font-family: NotoSans, NotoSansThai, sans-serif;
+		<#else>
+			font-family: NotoSans, sans-serif;
+		</#if>
+		}
+        .check table, .voucher1 table, .voucher2 table {
+            position: relative;
+            overflow: hidden;
+            font-size: 8pt;
+            padding: 0;
+        }
+		td p { align:left }
+    </style>
+</head>
+<body padding="0.5in 0.5in 0.5in 0.5in" size="Letter">
+    <#list records as check>
+    <#-- Build one list per check: bills first, then credits.
+         Use check.credit because check is the current record in this loop.
+         Empty sublists are treated as empty sequences. -->
+    <#assign voucherBills = []>
+    <#if check.apply?has_content>
+        <#assign voucherBills = check.apply>
+    </#if>
+    <#assign voucherCredits = []>
+    <#if check.credit?has_content>
+        <#assign voucherCredits = check.credit>
+    </#if>
+    <#assign voucherLines = voucherBills + voucherCredits>
+    <#assign voucherBillCount = voucherBills?size>
+      <#-- Payment amount: Bill Payment uses "total", Vendor Prepayment uses "payment" -->
+<#assign payAmt = "">
+<#if check.total?has_content><#assign payAmt = check.total?string>
+<#elseif check.payment?has_content><#assign payAmt = check.payment?string>
+</#if>
+    <#-- Shared zero-based indexes in BOTH stubs:
+         Table 1: 0-12 (13 transactions).
+         Table 2: 13-25 (13 transactions).
+         Table 3: 26-37 (12 transactions), with index 38 triggering
+                  the separate-voucher notice in the 13th body row.
+         Credits use refnum, creditdate, and amount. The Type column shows
+         Invoice for bill rows and Credit for credit rows;
+         amounts retain the value and sign supplied by NetSuite. -->
+    <#-- Voucher tables use 7pt type and 172pt widths, with 6pt gutters.
+         The three tables occupy x=6..534pt within the 540pt printable width.
+         Column widths: No. 55pt, Type 28pt, Invoice Date 46pt, Amount 43pt. -->
+    <!-- STUB 1 (top) -->
+<div style="position: relative; font-family: Helvetica,sans-serif; height: 250pt; width: 612pt; page-break-inside: avoid; font-size: 8pt;">
+<table style="position: absolute; overflow: hidden; left: 412pt; top: -2pt; height: 13pt; width: 70pt;"><tr>
+<td>${check.trandate}</td>
+  <td>${check.checknumber}</td>
+</tr></table>
+<table style="position: absolute; overflow: hidden; left: 36pt; top: -2pt; height: 13pt; width: 157pt;"><tr>
+<td colspan="3">${check.entity}<br/><br/></td>
+</tr>
+</table>
+  <table class="voucher-lines" table-layout="fixed" cellmargin="0" cellpadding="1" style="position: absolute; overflow: hidden; left: 6pt; top: 15pt; width: 172pt; font-size: 7pt; line-height: 9pt; padding: 0;">
+  <tr>
+    <td width="55pt"><b>No.</b></td>
+    <td width="28pt"><b>Type</b></td>
+    <td width="46pt"><b>Invoice Date</b></td>
+    <td width="43pt" align="right"><b>Amount</b></td>
+  </tr>
+    <#list voucherLines as voucherLine>
+      <#if voucherLine_index lte 12>
+        <tr>
+            <td>${voucherLine.refnum}</td>
+            <td><#if voucherLine_index lt voucherBillCount>Invoice<#else>Credit</#if></td>      
+            <td><#if voucherLine_index lt voucherBillCount>${voucherLine.applydate!""}<#else>${voucherLine.creditdate!""}</#if></td>     
+            <td align="right"><#if voucherLine_index lt voucherBillCount>${voucherLine.amount}<#else><#assign creditAmountText = (voucherLine.amount!"")?string><#if creditAmountText?has_content><#if creditAmountText?starts_with("-") || creditAmountText?starts_with("(")>${creditAmountText}<#else>-${creditAmountText}</#if></#if></#if></td>
+        </tr>
+       
+          </#if>
+    </#list>
+</table>
+
+ <table class="voucher-lines" table-layout="fixed" cellmargin="0" cellpadding="1" style="position: absolute; overflow: hidden; left: 184pt; top: 15pt; width: 172pt; font-size: 7pt; line-height: 9pt; padding: 0;">          
+<tr>
+    <td width="55pt"><b>No.</b></td>
+    <td width="28pt"><b>Type</b></td>
+    <td width="46pt"><b>Invoice Date</b></td>
+    <td width="43pt" align="right"><b>Amount</b></td>
+  </tr>
+    <#list voucherLines as voucherLine>
+      <#if voucherLine_index gt 12 &&  voucherLine_index  lte 25>
+        <tr>
+            <td>${voucherLine.refnum}</td>
+            <td><#if voucherLine_index lt voucherBillCount>Invoice<#else>Credit</#if></td>      
+            <td><#if voucherLine_index lt voucherBillCount>${voucherLine.applydate!""}<#else>${voucherLine.creditdate!""}</#if></td>     
+            <td align="right"><#if voucherLine_index lt voucherBillCount>${voucherLine.amount}<#else><#assign creditAmountText = (voucherLine.amount!"")?string><#if creditAmountText?has_content><#if creditAmountText?starts_with("-") || creditAmountText?starts_with("(")>${creditAmountText}<#else>-${creditAmountText}</#if></#if></#if></td>
+        </tr>
+          </#if>
+    </#list>
+</table>
+
+
+        <table class="voucher-lines" table-layout="fixed" cellmargin="0" cellpadding="1" style="position: absolute; overflow: hidden; left: 362pt; top: 15pt; width: 172pt; font-size: 7pt; line-height: 9pt; padding: 0;">          
+<tr>
+    <td width="55pt"><b>No.</b></td>
+    <td width="28pt"><b>Type</b></td>
+    <td width="46pt"><b>Invoice Date</b></td>
+    <td width="43pt" align="right"><b>Amount</b></td>
+  </tr>
+    <#list voucherLines as voucherLine>
+      <#if voucherLine_index gt 25 && voucherLine_index lte 37>
+        <tr>
+            <td>${voucherLine.refnum}</td>
+            <td><#if voucherLine_index lt voucherBillCount>Invoice<#else>Credit</#if></td>      
+            <td><#if voucherLine_index lt voucherBillCount>${voucherLine.applydate!""}<#else>${voucherLine.creditdate!""}</#if></td>     
+            <td align="right"><#if voucherLine_index lt voucherBillCount>${voucherLine.amount}<#else><#assign creditAmountText = (voucherLine.amount!"")?string><#if creditAmountText?has_content><#if creditAmountText?starts_with("-") || creditAmountText?starts_with("(")>${creditAmountText}<#else>-${creditAmountText}</#if></#if></#if></td>
+        </tr>
+      <#elseif voucherLine_index == 38>
+         <tr>
+            <td colspan="4">Refer to separate voucher.</td>      
+    
+        </tr>
+          </#if>
+    </#list>
+</table>
+          
+<#if check.item?has_content || check.expense?has_content>
+<table style="position: absolute; overflow: hidden; left: 36pt; top: 90pt; width: 436pt;"><#list check.expense as expense><tr>
+<td>${expense.account}</td>
+<td>${expense.date}</td>
+<td>${expense.description}</td>
+<td align="right">${expense.amount}</td>
+</tr>
+</#list> <#list check.item as item>
+<tr>
+<td>&nbsp;</td>
+<td>${item.date}</td>
+<td>${item.item}, ${item.description}</td>
+<td align="right">${item.amount}</td>
+</tr>
+</#list></table>
+</#if>
+<table style="position: absolute; overflow: hidden; left: 473pt; top: 190pt; height: 13pt; width: 67pt;"><tr>
+<td>${check.account}</td>
+</tr></table>
+<table style="position: absolute; overflow: hidden; left: 148pt; top: 190pt; height: 13pt; width: 325pt;"><tr>
+<td>${check.memo}</td>
+</tr></table>
+<table style="position: absolute; overflow: hidden; left: 9pt; top: 190pt; height: 13pt; width: 134pt;"><tr>
+<td>${payAmt}</td>
+</tr></table>
+</div>
+<!-- STUB 2 (middle) -->
+<div style="position: relative; font-family: Helvetica,sans-serif; height: 250pt; width: 612pt; page-break-before: avoid; font-size: 8pt;">
+<table style="position: absolute; overflow: hidden; left: 412pt; top: 20pt; height: 13pt; width: 70pt;"><tr>
+<td>${check.trandate}</td>
+</tr></table>
+<table style="position: absolute; overflow: hidden; left: 36pt; top: 20pt; height: 13pt; width: 157pt;"><tr>
+<td colspan="3">${check.entity}<br/><br/></td>
+</tr>
+</table>
+
+  <table class="voucher-lines" table-layout="fixed" cellmargin="0" cellpadding="1" style="position: absolute; overflow: hidden; left: 6pt; top: 40pt; width: 172pt; font-size: 7pt; line-height: 9pt; padding: 0;">
+ <tr>
+    <td width="55pt"><b>No.</b></td>
+    <td width="28pt"><b>Type</b></td>
+    <td width="46pt"><b>Invoice Date</b></td>
+    <td width="43pt" align="right"><b>Amount</b></td>
+  </tr>
+    <#list voucherLines as voucherLine>
+      <#if voucherLine_index lte 12>
+        <tr>
+            <td>${voucherLine.refnum}</td>
+            <td><#if voucherLine_index lt voucherBillCount>Invoice<#else>Credit</#if></td>      
+            <td><#if voucherLine_index lt voucherBillCount>${voucherLine.applydate!""}<#else>${voucherLine.creditdate!""}</#if></td>     
+            <td align="right"><#if voucherLine_index lt voucherBillCount>${voucherLine.amount}<#else><#assign creditAmountText = (voucherLine.amount!"")?string><#if creditAmountText?has_content><#if creditAmountText?starts_with("-") || creditAmountText?starts_with("(")>${creditAmountText}<#else>-${creditAmountText}</#if></#if></#if></td>
+        </tr>
+       
+          </#if>
+    </#list>
+</table>
+  <table class="voucher-lines" table-layout="fixed" cellmargin="0" cellpadding="1" style="position: absolute; overflow: hidden; left: 184pt; top: 40pt; width: 172pt; font-size: 7pt; line-height: 9pt; padding: 0;">          
+<tr>
+    <td width="55pt"><b>No.</b></td>
+    <td width="28pt"><b>Type</b></td>
+    <td width="46pt"><b>Invoice Date</b></td>
+    <td width="43pt" align="right"><b>Amount</b></td>
+  </tr>
+    <#list voucherLines as voucherLine>
+      <#if voucherLine_index gt 12 &&  voucherLine_index  lte 25>
+        <tr>
+            <td>${voucherLine.refnum}</td>
+            <td><#if voucherLine_index lt voucherBillCount>Invoice<#else>Credit</#if></td>      
+            <td><#if voucherLine_index lt voucherBillCount>${voucherLine.applydate!""}<#else>${voucherLine.creditdate!""}</#if></td>     
+            <td align="right"><#if voucherLine_index lt voucherBillCount>${voucherLine.amount}<#else><#assign creditAmountText = (voucherLine.amount!"")?string><#if creditAmountText?has_content><#if creditAmountText?starts_with("-") || creditAmountText?starts_with("(")>${creditAmountText}<#else>-${creditAmountText}</#if></#if></#if></td>
+        </tr>
+          </#if>
+    </#list>
+</table>
+
+
+        <table class="voucher-lines" table-layout="fixed" cellmargin="0" cellpadding="1" style="position: absolute; overflow: hidden; left: 362pt; top: 40pt; width: 172pt; font-size: 7pt; line-height: 9pt; padding: 0;">          
+<tr>
+    <td width="55pt"><b>No.</b></td>
+    <td width="28pt"><b>Type</b></td>
+    <td width="46pt"><b>Invoice Date</b></td>
+    <td width="43pt" align="right"><b>Amount</b></td>
+  </tr>
+    <#list voucherLines as voucherLine>
+      <#if voucherLine_index gt 25 && voucherLine_index lte 37>
+        <tr>
+            <td>${voucherLine.refnum}</td>
+            <td><#if voucherLine_index lt voucherBillCount>Invoice<#else>Credit</#if></td>      
+            <td><#if voucherLine_index lt voucherBillCount>${voucherLine.applydate!""}<#else>${voucherLine.creditdate!""}</#if></td>     
+            <td align="right"><#if voucherLine_index lt voucherBillCount>${voucherLine.amount}<#else><#assign creditAmountText = (voucherLine.amount!"")?string><#if creditAmountText?has_content><#if creditAmountText?starts_with("-") || creditAmountText?starts_with("(")>${creditAmountText}<#else>-${creditAmountText}</#if></#if></#if></td>
+        </tr>
+      <#elseif voucherLine_index == 38>
+         <tr>
+            <td colspan="4">Refer to separate voucher.</td>      
+    
+        </tr>
+          </#if>
+    </#list>
+</table>
+
+
+<#if check.item?has_content || check.expense?has_content>
+<table style="position: absolute; overflow: hidden; left: 36pt; top: 90pt; width: 436pt;"><#list check.expense as expense><tr>
+<td>&nbsp;</td>
+<td>${expense.date}</td>
+<td>&nbsp;</td>
+<td align="right">${expense.amount}</td>
+</tr>
+</#list>
+  
+<#list check.item as item>
+<tr>
+<td>&nbsp;</td>
+<td>${item.date}</td>
+<td>${item.item}, ${item.description}</td>
+<td align="right">${item.amount}</td>
+</tr>
+</#list></table>
+</#if> <!--<table style="position: absolute; overflow: hidden; left: 473pt; top: 204pt; height: 13pt; width: 67pt;"><tr>
+            <td>${check.account}</td>
+        </tr></table>
+        <table style="position: absolute; overflow: hidden; left: 148pt; top: 204pt; height: 13pt; width: 325pt;"><tr>
+            <td>${check.memo}</td>
+        </tr></table>-->
+<table style="position: absolute; overflow: hidden; left: 9pt; top: 210pt; height: 13pt; width: 134pt;"><tr>
+<td>Total: ${payAmt}</td>
+</tr></table>
+</div>
+<!-- CHEQUE (bottom): positions calibrated against full-page scan overlay. -->
+<#-- Cheque amount without currency symbol -->
+<#if check.usertotal?has_content><#assign chqAmt = check.usertotal?string><#else><#assign chqAmt = payAmt></#if>
+<#assign chqAmt = chqAmt?replace("$", "")?replace("€", "")?trim>
+<#-- Date as MMDDYYYY, one digit under each letter of the printed guide -->
+<#assign chqDate = check.trandate?string("MMddyyyy")>
+<div style="position: relative; font-family: Helvetica,sans-serif; height: 250pt; width: 612pt; page-break-before: avoid; font-size: 8pt;">
+<table table-layout="fixed" style="position: absolute; overflow: hidden; left: 443pt; top: 61pt; height: 12pt; width: 90pt;"><tr>
+<#list 0..7 as i><td width="11.2pt" align="center">${chqDate[i]}</td></#list>
+</tr></table>
+<table style="position: absolute; overflow: hidden; left: 424pt; top: 98pt; height: 13pt; width: 111pt;"><tr>
+<td>${chqAmt}</td>
+</tr></table>
+<#-- Words + asterisks filling up to the $ sign.
+     Asterisk count is calculated from NotoSans character widths (1/1000 em) so the
+     line never wraps. 50000 units = 400pt of text at 8pt. Lower it to shorten the line. -->
+<#assign cw = {"A":639,"B":650,"C":632,"D":730,"E":556,"F":519,"G":728,"H":741,"I":339,"J":273,"K":619,"L":524,"M":907,"N":760,"O":781,"P":605,"Q":781,"R":622,"S":549,"T":556,"U":731,"V":600,"W":930,"X":586,"Y":566,"Z":572,"0":572,"1":572,"2":572,"3":572,"4":572,"5":572,"6":572,"7":572,"8":572,"9":572,"sp":260,"-":322,"/":372}>
+<#assign wordsText = check.totalwords?upper_case + " DOLLARS">
+<#assign usedWidth = 0>
+<#list 0..<wordsText?length as i><#assign ch = wordsText[i]><#if ch == " "><#assign ch = "sp"></#if><#assign usedWidth = usedWidth + (cw[ch]!600)></#list>
+<#assign starCount = ((50000 - usedWidth) / 551)?floor>
+<table style="position: absolute; overflow: hidden; left: 2pt; top: 107pt; height: 12pt; width: 420pt;"><tr>
+<td>${wordsText}<#if (starCount > 0)><#list 1..starCount as i>*</#list></#if></td>
+</tr></table>
+<!--<table style="position: absolute; overflow: hidden; left: 37pt; top: 130pt; height: 18pt; width: 393pt;"><tr>
+            <td>${check.entity}</td>
+        </tr></table>-->
+<#-- Payee address beside "TO THE ORDER OF" -->
+<table style="position: absolute; overflow: hidden; left: 22pt; top: 126pt; height: 60pt; width: 380pt;"><tr>
+<td>${check.address}</td>
+</tr></table>
+<!--<table style="position: absolute; overflow: hidden; left: 2pt; top: 178pt; height: 18pt; width: 572pt;"><tr>
+            <td>${check.memo}</td>
+        </tr></table>--></div>
+</#list>
+</body>
+</pdf>
