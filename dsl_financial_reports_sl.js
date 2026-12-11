@@ -16,7 +16,6 @@ define(['N/runtime','N/url','N/log','./dsl_report_data','./dsl_report_ui','./dsl
         res.setHeader({name:'Cache-Control',value:'no-store'});
         let opt={periods:[],subsidiaries:[],departments:[],categories:[],books:[]},params={},model=null;
         try {
-            const user=runtime.getCurrentUser();if(Number(user.id)<=0)throw new Error('Sign in to NetSuite to use this report.');
             for(const k of KEYS){const v=req.parameters[k];if(v!=null){if(String(v).length>100)throw new Error('Invalid filter value.');params[k]=String(v);}}
             if(params.report&&!core.REPORTS[params.report])throw new Error('Select a configured report.');
             if(params.report)opt=data.options();
