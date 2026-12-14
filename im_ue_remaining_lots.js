@@ -38,8 +38,72 @@ define(['N/query', 'N/log'], (query, log) => {
     if (!body) return '';
     return '<table class="serial"><tr><th>Item/<br />Article</th><th>Number/<br />Numéro</th><th>Quantity/<br />Quantité</th><th>Expiration Date/<br />Date d’expiration</th></tr>' + body + '</table>';
   };
+  // Packing slips use the saved fulfillment, including Picked and Packed records.
+  // Aggregate bins/statuses by line + inventory number before joining the item.
+  // Non-numbered lines use the line quantity once, even with several bins.
+  const FULFILLMENT_SQL = `
+    SELECT tl.id AS lineid, BUILTIN.DF(tl.item) AS item,
+           ABS(tl.quantity) AS lineqty, NVL(u.conversionrate, 1) AS unitrate,
+           CASE WHEN i.islotitem = 'T' OR i.isserialitem = 'T' THEN 1 ELSE 0 END AS numbered,
+           a.inventorynumber AS lotid, BUILTIN.DF(a.inventorynumber) AS lot,
+           inv.expirationdate AS expdate, a.assigned
+      FROM transactionline tl
+      JOIN item i ON i.id = tl.item
+      LEFT JOIN UnitsTypeUom u ON u.internalid = tl.units
+      LEFT JOIN (
+        SELECT transaction, transactionline, inventorynumber, SUM(ABS(quantity)) AS assigned
+          FROM inventoryassignment
+         WHERE transaction = ? AND inventorynumber IS NOT NULL
+         GROUP BY transaction, transactionline, inventorynumber
+      ) a ON a.transaction = tl.transaction AND a.transactionline = tl.id
+      LEFT JOIN inventorynumber inv ON inv.id = a.inventorynumber
+     WHERE tl.transaction = ? AND tl.mainline = 'F' AND tl.taxline = 'F'
+       AND i.itemtype IN ('InvtPart', 'Assembly') AND ABS(tl.quantity) > 0
+     ORDER BY tl.linesequencenumber, tl.id, inv.expirationdate, a.inventorynumber`;
+
+  const buildFulfillmentTable = id => {
+    const rows = query.runSuiteQL({query: FULFILLMENT_SQL, params: [id, id]}).asMappedResults();
+    if (rows.length >= 5000) throw new Error('Packing slip query reached the 5000-row limit.');
+    const totals = new Map();
+    const body = rows.map(r => {
+      const numbered = Number(r.numbered) === 1;
+      const rate = Number(r.unitrate);
+      const baseQty = Number(numbered ? r.assigned : r.lineqty);
+      if (!(rate > 0) || !(baseQty > 0) || (numbered && (!r.lotid || !r.lot))) {
+        throw new Error('Incomplete fulfillment detail on line ' + r.lineid);
+      }
+      const sum = totals.get(r.lineid) || {expected: Number(r.lineqty), assigned: 0};
+      sum.assigned += baseQty;
+      totals.set(r.lineid, sum);
+      const qty = Math.round(baseQty / rate * 1e8) / 1e8;
+      return '<tr><td>' + esc(r.item) + '</td><td>' + (numbered ? esc(r.lot) : '') +
+        '</td><td>' + qty + '</td><td>' + (numbered ? esc(r.expdate) : '') + '</td></tr>';
+    }).join('');
+    totals.forEach((sum, line) => {
+      if (Math.abs(sum.expected - sum.assigned) > 1e-8) {
+        throw new Error('Lot quantities do not match fulfillment line ' + line);
+      }
+    });
+    if (!body) return {html: '', count: 0};
+    const html = '<table class="serial"><tr><th>Item/<br />Article</th><th>Number/<br />Numéro</th><th>Quantity/<br />Quantité</th><th>Expiration Date/<br />Date d’expiration</th></tr>' + body + '</table>';
+    return {html, count: rows.length};
+  };
+
   const beforeLoad = context => {
-    if (context.type !== context.UserEventType.PRINT || context.newRecord.type !== 'salesorder' || !context.newRecord.id) return;
+    if (context.type !== context.UserEventType.PRINT || !context.newRecord.id) return;
+    const rec = context.newRecord;
+    if (rec.type === 'itemfulfillment') {
+      try {
+        const {html, count} = buildFulfillmentTable(rec.id);
+        rec.setValue({fieldId: FIELD_ID, value: html});
+        log.audit({title: 'Packing slip inventory', details: {fulfillmentId: rec.id, rows: count}});
+      } catch (e) {
+        log.error({title: 'Packing slip inventory failed: ' + rec.id, details: e});
+        throw e;
+      }
+      return;
+    }
+    if (rec.type !== 'salesorder') return;
     try {
       const html = buildTable(context.newRecord.id);
       context.newRecord.setValue({fieldId: FIELD_ID, value: html});
