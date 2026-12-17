@@ -1071,6 +1071,21 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
             }
         });
 
+        if (stockSearch) {
+            const itemName = columns.find(function (column) {
+                return !column.join && (column.name === 'itemid' || column.label === 'Name');
+            });
+
+            if (itemName) {
+                // Keep dated demand precedence while sorting both sets together by item name.
+                rows.sort(function (a, b) {
+                    const left = String(a[itemName.key] || '').toUpperCase();
+                    const right = String(b[itemName.key] || '').toUpperCase();
+                    return left < right ? -1 : left > right ? 1 : 0;
+                });
+            }
+        }
+
         return {
             total: total,
             displayed: rows.length,
