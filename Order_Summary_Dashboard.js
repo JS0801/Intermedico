@@ -1638,38 +1638,6 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
         return executeSearch(searchObj, hidden, stockSearch);
     }
 
-    function addPurchaseReasons(report) {
-        const quantityColumns = [
-            ['for stock', 'Stock replenishment'],
-            ['reg. back order', 'Regular backorder'],
-            ['blankets', 'Blanket demand'],
-            ['sequesters', 'Sequester demand'],
-            ['transfer orders', 'Transfer demand']
-        ];
-        const columnKeys = new Map(report.columns.map(function (column) {
-            return [normalizeText(column.label), column.key];
-        }));
-        const quantityToOrder = columnKeys.get('qty to order');
-        const reasonKey = 'purchaseReason';
-        const reasonsByColumn = quantityColumns.map(function (entry) {
-            return [columnKeys.get(entry[0]), entry[1]];
-        });
-
-        report.columns.push({ key: reasonKey, label: 'Why it appears', name: reasonKey });
-        report.rows.forEach(function (row) {
-            const reasons = reasonsByColumn.filter(function (entry) {
-                return Number(String(row[entry[0]] || '').replace(/,/g, '')) > 0;
-            }).map(function (entry) {
-                return entry[1];
-            });
-            const quantity = row[quantityToOrder];
-            if (quantity !== null && quantity !== undefined && quantity !== '' && Number(quantity) === 0) {
-                reasons.push('No additional quantity to order');
-            }
-            row[reasonKey] = reasons.length ? reasons.join(' / ') : 'Included by saved search';
-        });
-    }
-
     function getReportData(reportKey, itemId, reqFrom, reqTo) {
         const report = getReportDef(reportKey);
 
@@ -1741,7 +1709,6 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
 
             if (report.key === 'recommendedPurchases') {
                 attachEndingDates(result, searchObj.columns);
-                addPurchaseReasons(result);
             }
 
             return result;
