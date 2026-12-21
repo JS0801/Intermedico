@@ -91,8 +91,7 @@ define(['N/search','N/file','N/runtime','N/format','N/log'], (search,file,runtim
       const c=JSON.parse(file.load({id:configId}).getContents());
       if(runtime.accountId!==c.accountId)fail('This report is not configured for this account.');
       const user=runtime.getCurrentUser();
-      if(c.accessMode==='authenticated'){if(!(Number(user.id)>0))fail('Sign in to use this report.');}
-      else if(!Array.isArray(c.allowedRoles)||!c.allowedRoles.map(String).includes(String(user.role)))fail('Your role does not have access to this report.');
+      if(!(Number(user.id)>0))fail('Sign in to use this report.');
       const p=ctx.request.parameters;
       if(p.action==='rows')return json(ctx,readPage(c,p));
       if(p.action)fail('Reload the report to use the current version.');
