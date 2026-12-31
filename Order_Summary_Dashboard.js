@@ -1638,6 +1638,48 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
         return executeSearch(searchObj, hidden, stockSearch);
     }
 
+    // Pending orders are informational. Keep the saved search's approved supply
+    // and warehouse replenishment formula intact.
+    function attachPendingPurchases(data) {
+        if (!data.rows.length) return;
+        const index = data.columns.findIndex(c => matchesKeywords(c, KEYWORDS.poOnOrder));
+        const pending = { key: 'pendingPOQty', name: 'pendingPOQty', label: 'Pending PO Qty (all locations)' };
+        data.columns.splice(index < 0 ? data.columns.length : index + 1, 0, pending);
+        const totals = Object.create(null);
+        try {
+            const item = search.createColumn({ name: 'item', summary: search.Summary.GROUP, sort: search.Sort.ASC });
+            const qty = search.createColumn({
+                name: 'formulanumeric', summary: search.Summary.SUM,
+                formula: 'GREATEST(NVL({quantity},0) - NVL({quantityshiprecv},0),0)'
+            });
+            const orders = search.create({
+                type: search.Type.TRANSACTION,
+                filters: [
+                    ['type', 'anyof', 'PurchOrd'], 'AND',
+                    ['status', 'anyof', ON_ORDER_DETAIL.pendingStatuses], 'AND',
+                    ['mainline', 'is', 'F'], 'AND', ['taxline', 'is', 'F'], 'AND',
+                    ['shipping', 'is', 'F'], 'AND', ['closed', 'is', 'F'], 'AND',
+                    ['quantity', 'greaterthan', '0']
+                ],
+                columns: [item, qty]
+            }).runPaged({ pageSize: PAGE_SIZE });
+            orders.pageRanges.forEach(range => {
+                orders.fetch({ index: range.index }).data.forEach(line => {
+                    const amount = line.getValue(qty);
+                    if (amount == null || amount === '' || !Number.isFinite(Number(amount))) throw new Error('Invalid pending quantity');
+                    totals[line.getValue(item)] = roundQty(Number(amount));
+                });
+            });
+            data.rows.forEach(row => {
+                const id = row.itemId || (searchKind(row.recordType) === 'item' && row.internalId);
+                row.pendingPOQty = id ? (totals[id] || 0) : 'N/A';
+            });
+        } catch (e) {
+            log.error({ title: 'Pending purchase orders unavailable', details: e.message });
+            data.rows.forEach(row => { row.pendingPOQty = 'Unavailable'; });
+        }
+    }
+
     function getReportData(reportKey, itemId, reqFrom, reqTo) {
         const report = getReportDef(reportKey);
 
@@ -1709,6 +1751,7 @@ function addDateFilter(searchObj, reportKey, dateFrom, dateTo) {
 
             if (report.key === 'recommendedPurchases') {
                 attachEndingDates(result, searchObj.columns);
+                attachPendingPurchases(result);
             }
 
             return result;
@@ -3196,6 +3239,7 @@ var reportLayout = {
     rangeKey: rangeDef ? columnKey(columns, rangeDef.keywords) : null,
     dateKey: columnKey(columns, dateFilter ? dateFilter.keywords : ['date']),
     itemKey: itemKey,
+    approvedKey: Object.keys(linkTypes).find(function (id) { return linkTypes[id] === 'poByItem'; }),
     warehouseKey: warehouseKey,
     slotKeys: slotKeys,
     hiddenKeys: Object.keys(hiddenKeys),
@@ -3309,6 +3353,9 @@ var reportLayout = {
     function cellHtml(row, column, reportLayout) {
         var value = displayValue(row[column.key], column.numeric);
 
+        if (column.key === 'pendingPOQty' && row.pendingPOQty > 0) {
+            return onOrderCell(row, { key: reportLayout.approvedKey }, value, { itemKey: reportLayout.itemKey });
+        }
         if (!column.linkType || !value) {
             return value;
         }
@@ -4019,7 +4066,7 @@ var reportLayout = {
      * from a PO On Order link) the overview total is left alone,
      * because the result is only part of the report.
      */
-    function loadReport(key, force, params) {
+    function loadReport(key, force, params, afterLoad) {
         var report = definition(key);
 
         if (!report) {
@@ -4086,6 +4133,9 @@ var reportLayout = {
                     );
 
                     count.title = '';
+                }
+                if (afterLoad && reportReady[key] && activeKey === key) {
+                    afterLoad(key);
                 }
             })
             .catch(function (e) {
@@ -4284,9 +4334,10 @@ var reportLayout = {
     }
 
     function printedToDate(key) {
-        var to = (serverDates[key] || {}).to;
+        var dates = serverDates[key] || {};
+        var to = dates.to;
         if (!to) {
-            return 'All dates';
+            return dates.from ? 'No end date' : 'All dates';
         }
         var parts = to.split('-');
         return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]))
@@ -4345,13 +4396,14 @@ var reportLayout = {
 
         html.push('<h1>' + esc(report.label) + '</h1>');
         if (key === 'recommendedPurchases') {
-            html.push('<div class="meta"><strong>Printed to date: ' +
+            html.push('<div class="meta"><strong>Customer Supply By Date (To): ' +
                 esc(printedToDate(key)) + '</strong></div>');
+            html.push('<div class="meta">Pending PO quantities are shown separately and do not reduce Qty to Order.</div>');
         }
 
         html.push(
             '<div class="meta">' +
-            esc(rows.length + ' rows | ' + new Date().toLocaleString()) +
+            esc(rows.length + (key === 'recommendedPurchases' ? ' rows | Printed on: ' : ' rows | ') + new Date().toLocaleString()) +
             (
                 applied.length
                     ? '<br>' + esc('Filters: ' + applied.join(' | '))
@@ -4568,6 +4620,27 @@ var reportLayout = {
             }
 
             if (target.closest('.print-button')) {
+                if (key === 'recommendedPurchases') {
+                    var start = bar.querySelector('.input-req-from');
+                    var end = bar.querySelector('.input-req-to');
+                    if (!start.reportValidity() || !end.reportValidity()) { return; }
+                    var dates = serverDates[key] || {};
+                    if (start.value !== (dates.from || '') || end.value !== (dates.to || '')) {
+                        if (start.value && end.value && start.value > end.value) {
+                            sectionError(key, 'The From date is after the To date.');
+                            return;
+                        }
+                        var range = start.value || end.value
+                            ? 'From ' + (start.value || 'any date') + ' through ' + (end.value || 'any date')
+                            : 'All dates';
+                        if (window.confirm('Customer Supply By Date changes have not been applied. ' +
+                            range + '. Apply these dates and print the updated report?')) {
+                            serverDates[key] = { from: start.value, to: end.value };
+                            loadReport(key, true, null, printReport);
+                        }
+                        return;
+                    }
+                }
                 printReport(key);
                 return;
             }
